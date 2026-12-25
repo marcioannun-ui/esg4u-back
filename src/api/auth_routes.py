@@ -163,6 +163,10 @@ async def update_user_endpoint(
     foto: UploadFile | None = File(None),
     current_user: dict = Depends(get_current_user),
 ):
+    admin = bool(current_user.get("admin"))
+    if not admin and str(user_id) != str(current_user["id"]):
+        raise HTTPException(status_code=403, detail="Você só pode alterar o próprio perfil")
+
     try:
         parsed_data = UserUpdateSchema(**json.loads(data))
 
@@ -170,10 +174,13 @@ async def update_user_endpoint(
             user_id=user_id,
             user_data=parsed_data,
             foto=foto,
+            admin=admin,
         )
 
         return {"message": "Usuário Atualizado."}
 
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=400, detail=str(e))
 

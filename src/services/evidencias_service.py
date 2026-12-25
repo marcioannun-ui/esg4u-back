@@ -4,6 +4,8 @@ from src.repository.pergunta_repository import pergunta_repository
 from src.repository.user_repository import user_repository
 from src.core.config import settings
 import httpx
+from src.core.uploads import nome_seguro
+from src.services.score_service import recalcular_score
 
 
 class EvidenciasService:
@@ -75,7 +77,7 @@ class EvidenciasService:
 
     # GET /evidencias/{id}
 
-    async def buscar_evidencia(self, evidencia_id: int):
+    async def buscar_evidencia(self, evidencia_id: int, usuario_id: str, admin: bool = False):
         res_evid = await evidencias_repository.buscar_por_id(evidencia_id)
         if res_evid.status_code != 200:
             res_evid.raise_for_status()
@@ -89,6 +91,9 @@ class EvidenciasService:
         # Busca resposta
         res_resp = await resposta_repository.buscar_por_id(evidencia["id_resposta"])
         resposta = res_resp.json()[0] if res_resp.status_code == 200 and res_resp.json() else {}
+
+        if not admin and str(resposta.get("respondido_por")) != str(usuario_id):
+            return {"status": 404, "erro": "Evidência não encontrada"}
 
         # Busca pergunta
         res_perg = await pergunta_repository.buscar_por_id(resposta.get("id_pergunta", 0))
@@ -108,6 +113,7 @@ class EvidenciasService:
         file_name: str,
         content_type: str,
         usuario_id: str,
+        email: str,
     ):
         # 1. Busca a resposta
         res_resp = await resposta_repository.buscar_por_id(id_resposta)
@@ -115,11 +121,13 @@ class EvidenciasService:
             return {"status": 404, "erro": "Resposta não encontrada"}
 
         resposta = res_resp.json()[0]
+        if str(resposta["respondido_por"]) != str(usuario_id):
+            return {"status": 404, "erro": "Resposta não encontrada"}
         pontuacao_resposta = resposta["pontuacao"]
         pontuacao_evidencia = round(pontuacao_resposta * 1.5, 2)
 
         # 2. Faz upload da imagem para o bucket "evidencias" no Supabase Storage
-        storage_path = f"{usuario_id}/{id_resposta}_{file_name}"
+        storage_path = f"{usuario_id}/{id_resposta}_{nome_seguro(file_name)}"
         async with httpx.AsyncClient() as client:
             upload_res = await client.post(
                 f"{settings.SUPABASE_URL}/storage/v1/object/evidencias/{storage_path}",
@@ -151,39 +159,9 @@ class EvidenciasService:
             res_criar.raise_for_status()
 
         # 5. Recalcula score ESG do usuário
-        await self._recalcular_score(usuario_id)
+        await recalcular_score(usuario_id, email)
 
         return {"status": 201, "sucesso": "Evidência adicionada com sucesso"}
-
-    # Recálculo de score 
-
-    async def _recalcular_score(self, usuario_id: str):
-        """
-        Score = soma das pontuações das respostas sem evidência
-              + soma das pontuações das evidências (pontuacao_resposta * 1.5)
-        """
-        res_respostas = await resposta_repository.listar_por_usuario(usuario_id)
-        respostas = res_respostas.json() if res_respostas.status_code == 200 else []
-
-        ids_respostas = [r["id"] for r in respostas]
-        mapa_evidencias = {}
-        if ids_respostas:
-            res_evid = await evidencias_repository.listar_ids_respostas_com_evidencia(
-                ids_respostas
-            )
-            if res_evid.status_code == 200:
-                for e in res_evid.json():
-                    mapa_evidencias[e["id_resposta"]] = e
-
-        score_total = 0.0
-        for r in respostas:
-            evid = mapa_evidencias.get(r["id"])
-            if evid:
-                score_total += evid["pontuacao"]
-            else:
-                score_total += r["pontuacao"]
-
-        await user_repository.atualizar_score_esg(usuario_id, score_total)
 
 
 evidencias_service = EvidenciasService()

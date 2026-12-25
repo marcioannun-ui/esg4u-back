@@ -70,7 +70,7 @@ class RespostaRepository:
                 },
                 params={
                     "id": f"eq.{resposta_id}",
-                    "select": "id,id_pergunta,pontuacao",
+                    "select": "id,id_pergunta,pontuacao,respondido_por",
                 },
             )
         return response

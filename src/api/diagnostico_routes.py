@@ -139,6 +139,8 @@ async def salvar_respostas_lote(
     result = await diagnostico_service.salvar_respostas_lote(
         [r.model_dump() for r in payload.respostas],
         finalizado=finalizado,
+        usuario_id=current_user["id"],
+        email=current_user["email"],
     )
     if result["status"] != 200:
         raise HTTPException(status_code=result["status"], detail=result.get("erro"))

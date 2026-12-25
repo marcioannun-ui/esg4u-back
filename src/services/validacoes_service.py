@@ -1,5 +1,6 @@
 import asyncio
 import csv
+import html
 import io
 
 from src.repository.validacoes_repository import validacoes_repository
@@ -8,6 +9,7 @@ from src.repository.respostas_repository import resposta_repository
 from src.repository.evidencias_repository import evidencias_repository
 from src.repository.user_repository import user_repository
 from src.services.email_service import email_service
+from src.services.score_service import recalcular_score
 
 
 class ValidacoesService:
@@ -29,7 +31,7 @@ class ValidacoesService:
             return {"status": 403, "erro": "Você só pode pedir validação para suas próprias respostas"}
 
         # RN: avaliador != pedido_por
-        if pedido_por == avaliador:
+        if str(pedido_por).lower() == str(avaliador).lower():
             return {"status": 403, "erro": "O avaliador não pode ser a mesma pessoa que pediu a validação"}
 
         # Verificar se já existe validação para esta resposta
@@ -42,7 +44,16 @@ class ValidacoesService:
         if res_resposta.status_code != 200 or not res_resposta.json():
             return {"status": 400, "erro": "Resposta não encontrada"}
 
-        pontuacao_base = res_resposta.json()[0]["pontuacao"]
+        resposta = res_resposta.json()[0]
+        solicitante = await user_repository.find_by_email(pedido_por)
+        if (
+            solicitante.status_code != 200
+            or not solicitante.json()
+            or str(solicitante.json()[0]["id"]) != str(resposta["respondido_por"])
+        ):
+            return {"status": 403, "erro": "Você só pode pedir validação para suas próprias respostas"}
+
+        pontuacao_base = resposta["pontuacao"]
 
         # Montar payload final — validado sempre "pendente" na criação
         validacao_payload = {
@@ -76,17 +87,17 @@ class ValidacoesService:
             template_data = await user_repository.get_template_by_name("template_email_solicitacao_validacao")
             if template_data and len(template_data) > 0:
                 template = template_data[0].get("conteudo", "")
-                html = (
+                corpo = (
                     template
-                    .replace("{{NOME_AVALIADOR}}", nome_avaliador)
-                    .replace("{{NOME_SOLICITANTE}}", pedido_por_user["nome"])
+                    .replace("{{NOME_AVALIADOR}}", html.escape(str(nome_avaliador)))
+                    .replace("{{NOME_SOLICITANTE}}", html.escape(pedido_por_user["nome"]))
                 )
                 asyncio.create_task(
                     asyncio.to_thread(
                         email_service.send_email,
                         email_avaliador,
                         "Solicitação de validação ESG4U",
-                        html,
+                        corpo,
                     )
                 )
             else:
@@ -96,7 +107,7 @@ class ValidacoesService:
 
         return {"status": 201, "sucesso": "Validação solicitada"}
 
-    async def validar(self, validacao_id: int, payload: dict):
+    async def validar(self, validacao_id: int, payload: dict, usuario_email: str):
         """
         PUT /validacoes/validar/{validacao_id}
         payload: { validado: "validado" | "rejeitado" }
@@ -107,6 +118,12 @@ class ValidacoesService:
             return {"status": 400, "erro": "Validação não encontrada"}
 
         validacao = res_val.json()[0]
+        if str(validacao["avaliador"]).lower() != str(usuario_email).lower():
+            return {"status": 403, "erro": "Apenas o avaliador indicado pode responder a esta validação"}
+        if validacao["validado"] != "pendente":
+            return {"status": 409, "erro": "Esta validação já foi respondida"}
+        if payload.get("validado") not in ("validado", "rejeitado"):
+            return {"status": 400, "erro": "Decisão inválida"}
         id_resposta = validacao["id_resposta"]
         pedido_por_email = validacao["pedido_por"]   # email
         avaliador_email = validacao["avaliador"]     # email
@@ -145,10 +162,7 @@ class ValidacoesService:
         avaliador_user = res_avaliador.json()[0]
 
         # RN1: Recalcular score_esg do solicitante (usando email como chave nas validações)
-        await self._recalcular_score_esg_usuario(
-            usuario_id=str(pedido_por_user["id"]),
-            pedido_por_email=pedido_por_email,
-        )
+        await recalcular_score(str(pedido_por_user["id"]), pedido_por_email)
 
         # RN2: Reputação do avaliador: sempre +10
         await self._atualizar_reputacao(str(avaliador_user["id"]), delta=10)
@@ -158,50 +172,6 @@ class ValidacoesService:
         await self._atualizar_reputacao(str(pedido_por_user["id"]), delta=delta_solicitante)
 
         return {"status": 200, "sucesso": "Resposta avaliada"}
-
-    async def _recalcular_score_esg_usuario(self, usuario_id: str, pedido_por_email: str):
-        res_respostas = await resposta_repository.listar_por_usuario(usuario_id)
-        respostas_usuario = res_respostas.json() if res_respostas.status_code == 200 else []
-
-        if not respostas_usuario:
-            await user_repository.atualizar_score_esg(usuario_id, 0.0)
-            return
-
-        ids_respostas = [r["id"] for r in respostas_usuario]
-
-        # Evidências
-        mapa_evidencias = {}
-        res_evids = await evidencias_repository.listar_por_respostas(ids_respostas)
-        if res_evids and res_evids.status_code == 200:
-            for e in res_evids.json():
-                mapa_evidencias[e["id_resposta"]] = e
-
-        # Todas as validações resolvidas (validado OU rejeitado) — exclui apenas pendente
-        mapa_validacoes = {}
-        res_vals = await validacoes_repository.listar_resolvidas_por_respostas(pedido_por_email, ids_respostas)
-        if res_vals.status_code == 200 and res_vals.json():
-            for v in res_vals.json():
-                mapa_validacoes[v["id_resposta"]] = v
-
-        score_total = 0.0
-        for r in respostas_usuario:
-            id_resp = r["id"]
-            val = mapa_validacoes.get(id_resp)
-
-            if val and val["validado"] == "validado":
-                # Aprovada: usa pontuação com multiplicador já salvo na validação
-                score_total += val["pontuacao"]
-            elif val and val["validado"] == "rejeitado":
-                # Rejeitada: usa pontuação base, ignora evidência
-                score_total += r["pontuacao"]
-            elif id_resp in mapa_evidencias:
-                # Sem validação resolvida mas tem evidência: usa pontuação da evidência
-                score_total += mapa_evidencias[id_resp]["pontuacao"]
-            else:
-                # Sem validação e sem evidência: pontuação base
-                score_total += r["pontuacao"]
-
-        await user_repository.atualizar_score_esg(usuario_id, round(score_total, 2))
 
     async def _atualizar_reputacao(self, usuario_id: str, delta: int):
         """Incrementa ou decrementa a reputação de um usuário."""

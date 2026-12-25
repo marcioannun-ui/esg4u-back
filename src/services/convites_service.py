@@ -1,5 +1,6 @@
 import asyncio
 import io
+from html import escape
 import csv
 from datetime import date
 from math import ceil
@@ -20,7 +21,7 @@ class ConvitesService:
         template = template_data[0].get("conteudo", "")
 
         # 2. Substituir campos dinâmicos no template
-        html = template.replace("{{NOME_REMETENTE}}", remetente_nome)
+        html = template.replace("{{NOME_REMETENTE}}", escape(remetente_nome))
 
         # 3. Enviar e-mail (não bloqueante)
         try:

@@ -1,5 +1,5 @@
 import uuid
-import random
+import secrets
 import asyncio
 import httpx
 import re
@@ -12,6 +12,7 @@ from uuid import UUID, uuid4
 from typing import List
 
 from src.core.config import settings
+from src.core.uploads import TIPOS_IMAGEM, ler_imagem
 from src.repository.user_repository import user_repository
 from src.services.email_service import email_service
 from src.db.supabase_client import supabase
@@ -28,7 +29,7 @@ class AuthService:
         return response
 
     def gerar_codigo(self) -> str:
-        return str(random.randint(100000, 999999))
+        return str(secrets.randbelow(900000) + 100000)
 
     async def cadastrar(self, data):
         nome = data.nome
@@ -481,6 +482,7 @@ class AuthService:
         user_id: UUID,
         user_data: UserUpdateSchema,
         foto: UploadFile | None = None,
+        admin: bool = False,
     ):
         """
         Atualiza os dados de um usuário.
@@ -488,12 +490,15 @@ class AuthService:
 
         update_dict = user_data.model_dump(exclude_unset=True)
 
+        # Campos calculados pelo sistema ou restritos ao administrador
+        if not admin:
+            for campo in ("admin", "score_esg", "reputacao", "foto_perfil"):
+                update_dict.pop(campo, None)
+
         # Upload da foto
         if foto:
-            extensao = foto.filename.split(".")[-1]
-            nome_arquivo = f"{uuid4()}.{extensao}"
-
-            foto_bytes = await foto.read()
+            foto_bytes = await ler_imagem(foto)
+            nome_arquivo = f"{uuid4()}.{TIPOS_IMAGEM[foto.content_type]}"
 
             foto_url = await user_repository.upload_profile_photo(
                 file_name=nome_arquivo,

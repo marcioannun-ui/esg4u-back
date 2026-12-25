@@ -5,6 +5,7 @@ from fastapi import APIRouter, Depends, File, Form, Header, Response, UploadFile
 
 from src.services.bugs_service import bugs_service
 from src.services.auth_service import auth_service
+from src.core.uploads import ler_imagem, nome_seguro
 
 router = APIRouter(prefix="/bugs", tags=["Bugs"])
 
@@ -57,12 +58,12 @@ async def reportar_bug_endpoint(
     if not current_user:
         return unauthorized()
 
-    file_bytes = await file.read()
-    filename = f"{current_user['id']}_{file.filename}"
-    content_type = file.content_type or "image/png"
+    file_bytes = await ler_imagem(file)
+    filename = f"{current_user['id']}_{nome_seguro(file.filename)}"
+    content_type = file.content_type
 
     result = await bugs_service.reportar_bug(
-        user_id=user_id,
+        user_id=current_user["id"],
         titulo=titulo,
         descricao=descricao,
         file_bytes=file_bytes,

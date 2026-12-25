@@ -102,6 +102,7 @@ class UserRepository:
                 },
                 params={
                     "codigo": f"eq.{codigo}",
+                    "tipo": "eq.email_confirmacao",
                     "usado": "eq.false"
                 }
             )

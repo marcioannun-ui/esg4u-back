@@ -4,6 +4,7 @@ from src.repository.pergunta_repository import pergunta_repository
 from src.repository.respostas_repository import resposta_repository
 from src.repository.user_repository import user_repository
 from src.repository.evidencias_repository import evidencias_repository
+from src.services.score_service import recalcular_score
 
 class DiagnosticoService:
 
@@ -190,11 +191,12 @@ class DiagnosticoService:
 
         return {"status": 200, "data": resultado}
 
-    async def salvar_respostas_lote(self, respostas: list, finalizado: bool = False):
+    async def salvar_respostas_lote(self, respostas: list, finalizado: bool = False, usuario_id: str = "", email: str = ""):
         if not respostas:
             return {"status": 400, "erro": "Nenhuma resposta enviada"}
 
-        usuario_id = respostas[0]["respondido_por"]
+        # O dono das respostas é sempre o usuário autenticado
+        respostas = [{**r, "respondido_por": usuario_id} for r in respostas]
 
         # Upsert de todas as respostas
         response = await resposta_repository.upsert_lote(respostas)
@@ -233,30 +235,8 @@ class DiagnosticoService:
                     await evidencias_repository.atualizar_pontuacao(evidencia["id"], nova_pontuacao_evidencia)
         # --- Fim da lógica de atualização de evidências ---
 
-        # Recalcula score do zero somando TODAS as pontuações (respostas + evidências)
-        # (incluindo as que já estavam salvas e não foram reenviadas)
-        res_respostas_usuario = await resposta_repository.listar_por_usuario(usuario_id)
-        respostas_usuario = res_respostas_usuario.json() if res_respostas_usuario.status_code == 200 else []
-
-        ids_respostas_usuario = [r["id"] for r in respostas_usuario]
-        mapa_evidencias_usuario = {}
-        if ids_respostas_usuario:
-            res_evid_usuario = await evidencias_repository.listar_ids_respostas_com_evidencia(
-                ids_respostas_usuario
-            )
-            if res_evid_usuario.status_code == 200:
-                for e in res_evid_usuario.json():
-                    mapa_evidencias_usuario[e["id_resposta"]] = e
-
-        score_total = 0.0
-        for r in respostas_usuario:
-            evid = mapa_evidencias_usuario.get(r["id"])
-            if evid:
-                score_total += evid["pontuacao"] # Usa a pontuação da evidência (multiplicada)
-            else:
-                score_total += r["pontuacao"] # Usa a pontuação da resposta original
-
-        await user_repository.atualizar_score_esg(usuario_id, score_total)
+        # Recalcula o score considerando evidências e validações
+        await recalcular_score(usuario_id, email)
 
         # Atualiza status do questionário
         novo_status = "Finalizado" if finalizado else "Em Andamento"

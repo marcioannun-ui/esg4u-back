@@ -77,7 +77,7 @@ async def validar_validacao_endpoint(
     if not current_user:
         return unauthorized()
 
-    result = await validacoes_service.validar(validacao_id, payload)
+    result = await validacoes_service.validar(validacao_id, payload, current_user["email"])
 
     status_code = result.pop("status", status.HTTP_400_BAD_REQUEST)
     content = result.get("erro") or result.get("sucesso")

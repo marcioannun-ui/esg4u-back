@@ -1,3 +1,5 @@
+import os
+
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.exceptions import RequestValidationError
@@ -22,7 +24,8 @@ app.add_middleware(
     allow_origins=[
         "http://localhost:5173",
         "https://www.esg4u.com.br",
-        
+        # Endereços extras (ex.: ambiente de teste), separados por vírgula
+        *[o.strip() for o in os.getenv("CORS_ORIGINS", "").split(",") if o.strip()],
     ],
     allow_credentials=True,
     allow_methods=["*"],
