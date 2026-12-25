@@ -1,6 +1,8 @@
 import os
+from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
+from fastapi.staticfiles import StaticFiles
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
@@ -11,11 +13,20 @@ from src.api.convites_routes import router as convites_router
 from src.api.validacoes_routes import router as validacoes_router
 from src.api.bugs_routes import router as bugs_router
 from src.api.dashboard_routes import router as dashboard_router
+from src.core.storage import preparar_pastas
+from src.db.inicializar import inicializar
+
+
+@asynccontextmanager
+async def ao_iniciar(app: FastAPI):
+    inicializar()
+    yield
 
 app = FastAPI(
     title="ESG4U API",
     description="API do ESG4U",
-    version="1.0.0"
+    version="1.0.0",
+    lifespan=ao_iniciar,
 )
 
 # CORS
@@ -31,6 +42,17 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+# Arquivos enviados pelos usuários
+app.mount("/arquivos", StaticFiles(directory=preparar_pastas()), name="arquivos")
+
+
+@app.middleware("http")
+async def cabecalhos_de_seguranca(request, call_next):
+    response = await call_next(request)
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    return response
+
 
 # Routers
 app.include_router(auth_router)

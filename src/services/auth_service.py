@@ -1,33 +1,29 @@
 import uuid
 import secrets
 import asyncio
-import httpx
 import re
 import csv
 import io
 from math import ceil
 from datetime import datetime, timedelta, timezone
 from fastapi import UploadFile
-from uuid import UUID, uuid4
+from uuid import UUID
 from typing import List
 
+from sqlalchemy.exc import IntegrityError
+
 from src.core.config import settings
-from src.core.uploads import TIPOS_IMAGEM, ler_imagem
+from src.core.security import (
+    TAMANHO_MAXIMO_SENHA, conferir_senha, criar_token, gerar_hash, ler_token, versao_senha,
+)
+from src.core.uploads import ler_imagem
 from src.repository.user_repository import user_repository
 from src.services.email_service import email_service
-from src.db.supabase_client import supabase
 from src.schemas.auth_schema import UserResponseSchema, UserUpdateSchema, UserAprovadorSchema
 from src.services.convites_service import convites_service
 
 
 class AuthService:
-    async def create_auth_user(self, email: str, password: str):
-        response = await supabase.post(
-            "/auth/v1/admin/users",
-            {"email": email, "password": password, "email_confirm": False},
-        )
-        return response
-
     def gerar_codigo(self) -> str:
         return str(secrets.randbelow(900000) + 100000)
 
@@ -58,37 +54,25 @@ class AuthService:
         if not re.search(r"[!@#$%^&*(),.?\":{}|<>]", senha):
             raise Exception("Senha deve ter caractere especial")
 
+        if len(senha.encode()) > TAMANHO_MAXIMO_SENHA:
+            raise Exception("Senha longa demais")
+
         # Verificar se já existe no banco
         existente = await user_repository.find_by_email(email)
         if existente.status_code == 200 and len(existente.json()) > 0:
             raise Exception("E-mail já cadastrado")
 
-        # Criar usuário no Supabase Auth
-        auth_response = await self.create_auth_user(email, senha)
+        user_id = str(uuid.uuid4())
 
-        if auth_response.status_code >= 400:
-            raise Exception("Erro ao criar usuário")
+        # Criar perfil e credenciais
+        try:
+            await user_repository.create_user(
+                {"id": user_id, "nome": nome, "email": email, "estado": estado, "cidade": cidade}
+            )
+        except IntegrityError:
+            raise Exception("E-mail já cadastrado")
 
-        user_data = auth_response.json()
-        user_id = user_data.get("id")
-
-        if not user_id:
-            raise Exception("Erro ao obter ID do usuário")
-
-        # Criar na tabela usuarios
-        create_user_response = await user_repository.create_user(
-            {
-                "id": user_id, 
-                "nome": nome, 
-                "email": email,
-                "estado": estado,
-                "cidade": cidade,
-                
-            }
-        )
-
-        if create_user_response.status_code >= 400:
-            raise Exception("Erro ao salvar usuário")
+        await user_repository.create_credential(user_id, email, gerar_hash(senha))
 
         # Verificar e atualizar convites
         await convites_service.atualizar_status_convite_por_email(email, "Convertido")
@@ -147,30 +131,18 @@ class AuthService:
         if datetime.now(timezone.utc) > datetime.fromisoformat(expires_at):
             await user_repository.delete_user(user_id)
 
-            await supabase.post(
-                f"/auth/v1/admin/users/{user_id}", {"ban_duration": "876000h"}
-            )
-
             raise Exception("Código expirado")
 
         # Marcar como usado
         await user_repository.mark_token_used(token_id)
 
         # Confirmar email
-        async def update_auth_user(user_id: str, data: dict):
-            async with httpx.AsyncClient() as client:
-                response = await client.put(
-                    f"{settings.SUPABASE_URL}/auth/v1/admin/users/{user_id}",
-                    headers={
-                        "apikey": settings.SUPABASE_SERVICE_ROLE_KEY,
-                        "Authorization": f"Bearer {settings.SUPABASE_SERVICE_ROLE_KEY}",
-                        "Content-Type": "application/json",
-                    },
-                    json=data,
-                )
-            return response
+        await user_repository.update_credential(user_id, {"email_confirmado": True})
 
-        await update_auth_user(user_id, {"email_confirm": True})
+        # Primeiro administrador: e-mail definido em ADMIN_EMAIL, só depois de confirmado
+        credencial = await user_repository.find_credential_by_id(user_id)
+        if settings.ADMIN_EMAIL and credencial["email"].lower() == settings.ADMIN_EMAIL:
+            await user_repository.update_user(user_id, {"admin": True})
 
         return {"sucesso": "Código validado com sucesso"}
 
@@ -262,7 +234,7 @@ class AuthService:
 
         template = template_data[0].get("conteudo", "")
 
-        link = f"https://www.esg4u.com.br/autenticacao/redefinir-senha?token={token}"
+        link = f"{settings.FRONTEND_URL}/autenticacao/redefinir-senha?token={token}"
 
         html = template.replace("{{LINK_RESET}}", link)
 
@@ -293,6 +265,9 @@ class AuthService:
         if not re.search(r"[!@#$%^&*(),.?\":{}|<>]", senha):
             raise Exception("Senha deve ter caractere especial")
 
+        if len(senha.encode()) > TAMANHO_MAXIMO_SENHA:
+            raise Exception("Senha longa demais")
+
         # Buscar token
         token_res = await user_repository.get_token_by_valor(token, "reset_senha")
 
@@ -310,20 +285,7 @@ class AuthService:
             await user_repository.mark_token_used(token_id)
             raise Exception("Token expirado")
 
-        # Atualizar senha no Supabase
-        async with httpx.AsyncClient() as client:
-            response = await client.put(
-                f"{settings.SUPABASE_URL}/auth/v1/admin/users/{user_id}",
-                headers={
-                    "apikey": settings.SUPABASE_SERVICE_ROLE_KEY,
-                    "Authorization": f"Bearer {settings.SUPABASE_SERVICE_ROLE_KEY}",
-                    "Content-Type": "application/json",
-                },
-                json={"password": senha},
-            )
-
-        if response.status_code >= 400:
-            raise Exception("Erro ao redefinir senha")
+        await user_repository.update_credential(user_id, {"senha_hash": gerar_hash(senha)})
 
         # Marcar token como usado
         await user_repository.mark_token_used(token_id)
@@ -334,76 +296,42 @@ class AuthService:
         if not email or not senha:
             raise Exception("Credenciais inválidas")
 
-        async with httpx.AsyncClient() as client:
-            response = await client.post(
-                f"{settings.SUPABASE_URL}/auth/v1/token?grant_type=password",
-                headers={
-                    "apikey": settings.SUPABASE_KEY,
-                    "Content-Type": "application/json",
-                },
-                json={"email": email, "password": senha},
-            )
+        credencial = await user_repository.find_credential_by_email(email)
 
-        # Erro de autenticação
-        if response.status_code != 200:
+        # Só entra com senha correta e e-mail confirmado
+        if (
+            not credencial
+            or not conferir_senha(senha, credencial["senha_hash"])
+            or not credencial["email_confirmado"]
+        ):
             raise Exception("Credenciais inválidas")
 
-        data = response.json()
-
-        # Garantir que tem token
-        access_token = data.get("access_token")
-
-        if not access_token:
-            raise Exception("Nenhum token encontrado")
-
-        # Retorno padronizado
-        return {"token": access_token}
+        return {"token": criar_token(credencial["user_id"], credencial["senha_hash"])}
 
     async def me(self, authorization: str):
         # authorization vem como "Bearer <token>"
         if not authorization.startswith("Bearer "):
             raise Exception("Token inválido")
 
-        access_token = authorization.replace("Bearer ", "").strip()
-
-        # 1. Pegar usuário atual no Supabase Auth
-        async with httpx.AsyncClient() as client:
-            auth_res = await client.get(
-                f"{settings.SUPABASE_URL}/auth/v1/user",
-                headers={
-                    "apikey": settings.SUPABASE_KEY,
-                    "Authorization": f"Bearer {access_token}",
-                },
-            )
-
-        if auth_res.status_code != 200:
+        dados = ler_token(authorization.replace("Bearer ", "").strip())
+        if not dados:
             raise Exception("Não autenticado")
 
-        auth_user = auth_res.json()
-        user_id = auth_user.get("id")
-        email = auth_user.get("email")
+        user_id = dados["sub"]
+        credencial = await user_repository.find_credential_by_id(user_id)
+        if not credencial or versao_senha(credencial["senha_hash"]) != dados["ver"]:
+            raise Exception("Não autenticado")
 
-        if not user_id:
-            raise Exception("Usuário inválido")
-
-        # 2. Buscar na tabela usuarios
         user_res = await user_repository.find_by_id(user_id)
-
-        if user_res.status_code != 200 or len(user_res.json()) == 0:
-            # fallback: se não achar na tabela, ainda assim retorna o básico
-            return {
-                "id": user_id,
-                "email": email,
-                "nome": auth_user.get("user_metadata", {}).get("nome"),
-                "admin": False,
-            }
+        if not user_res.json():
+            raise Exception("Usuário inválido")
 
         usuario = user_res.json()[0]
 
         return {
             "id": usuario["id"],
             "nome": usuario.get("nome"),
-            "email": usuario.get("email") or email,
+            "email": usuario.get("email"),
             "admin": usuario.get("admin", False),
             "status_questionario": usuario.get("status_questionario", "Não Respondido"),
             "score_esg": usuario.get("score_esg", 0),
@@ -423,27 +351,9 @@ class AuthService:
         Busca usuários com paginação e filtros.
         """
 
-        # 1) Buscar a página
         list_res = await user_repository.list_users_paginated(page, per_page, filters)
-
-        if list_res.status_code not in (200, 206):  # 206 = Partial Content
-            list_res.raise_for_status()
-
-        users_data = list_res.json()  # pode ser [] ou lista
-
-        # 2) Contar total (usando mesma filtragem)
-        count_res = await user_repository.count_users(filters)
-
-        if count_res.status_code not in (200, 206):
-            count_res.raise_for_status()
-
-        # Supabase devolve o total no header "Content-Range": "0-11/12"
-        content_range = count_res.headers.get("Content-Range", "0-0/0")
-        total_str = content_range.split("/")[-1]  # depois da barra
-        try:
-            total_records = int(total_str)
-        except ValueError:
-            total_records = 0
+        users_data = list_res.json()
+        total_records = int(list_res.headers["Content-Range"].split("/")[1])
 
         # Se não há nenhum registro, retorna 204 conforme especificação
         if total_records == 0:
@@ -498,10 +408,7 @@ class AuthService:
         # Upload da foto
         if foto:
             foto_bytes = await ler_imagem(foto)
-            nome_arquivo = f"{uuid4()}.{TIPOS_IMAGEM[foto.content_type]}"
-
             foto_url = await user_repository.upload_profile_photo(
-                file_name=nome_arquivo,
                 file_bytes=foto_bytes,
                 content_type=foto.content_type,
             )
@@ -511,18 +418,12 @@ class AuthService:
         if not update_dict:
             raise Exception("Nenhum dado para atualizar.")
 
-        # Atualiza email no Auth
-        if "email" in update_dict and update_dict["email"]:
-            auth_update_response = await user_repository.update_supabase_auth_email(
-                str(user_id),
-                update_dict["email"],
-            )
-
-            if auth_update_response.status_code >= 400:
-                raise Exception(
-                    f"Erro ao atualizar email no Supabase Auth: "
-                    f"{auth_update_response.text}"
-                )
+        # Troca de e-mail: confere se está livre e atualiza a credencial
+        if update_dict.get("email"):
+            dono = await user_repository.find_credential_by_email(update_dict["email"])
+            if dono and dono["user_id"] != str(user_id):
+                raise Exception("E-mail já cadastrado")
+            await user_repository.update_credential(str(user_id), {"email": update_dict["email"]})
 
         # Atualiza tabela usuarios
         db_update_response = await user_repository.update_user(
@@ -540,23 +441,9 @@ class AuthService:
     
     async def delete_user_by_id(self, user_id: UUID):
         """
-        Deleta um usuário do Supabase Auth e da tabela 'usuarios'.
+        Apaga o usuário, suas credenciais e registros vinculados.
         """
-        # Primeiro, deleta do Supabase Auth
-        auth_delete_response = await user_repository.delete_supabase_auth_user(
-            str(user_id)
-        )
-        if auth_delete_response.status_code >= 400:
-            raise Exception(
-                f"Erro ao deletar usuário do Supabase Auth: {auth_delete_response.text}"
-            )
-
-        # Em seguida, deleta da tabela 'usuarios'
-        db_delete_response = await user_repository.delete_user_from_db(str(user_id))
-        if db_delete_response.status_code >= 400:
-            raise Exception(
-                f"Erro ao deletar usuário do banco de dados: {db_delete_response.text}"
-            )
+        await user_repository.delete_user(str(user_id))
 
         return {"message": "Usuário Excluído."}
 

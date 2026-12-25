@@ -8,14 +8,14 @@ from src.repository.bugs_repository import bugs_repository
 
 class BugsService:
 
-    async def reportar_bug(self, user_id: str, titulo: str, descricao: str, file_bytes: bytes, filename: str, content_type: str):
+    async def reportar_bug(self, user_id: str, titulo: str, descricao: str, file_bytes: bytes, content_type: str):
         """
         POST /bugs/reportar_bug
         Salva o print no Storage e cria o registro na tabela bugs.
         """
         # RN1: Upload da imagem no bucket 'prints'
         try:
-            print_url = await bugs_repository.upload_print(file_bytes, filename, content_type)
+            print_url = await bugs_repository.upload_print(file_bytes, content_type)
         except Exception as e:
             return {"status": 400, "erro": str(e)}
 

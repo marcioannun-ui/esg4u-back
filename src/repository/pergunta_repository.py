@@ -1,158 +1,52 @@
-import httpx
-from src.core.config import settings
+from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
+
+from src.db import database as db
+from src.db.models import perguntas
+
+_p = perguntas.c
 
 
 class PerguntaRepository:
 
+    async def _listar(self, *condicoes):
+        return await db.buscar(select(perguntas).where(*condicoes).order_by(_p.indice, _p.id))
+
     async def criar(self, payload: dict):
-        async with httpx.AsyncClient() as client:
-            response = await client.post(
-                f"{settings.SUPABASE_URL}/rest/v1/perguntas",
-                headers={
-                    "apikey": settings.SUPABASE_SERVICE_ROLE_KEY,
-                    "Authorization": f"Bearer {settings.SUPABASE_SERVICE_ROLE_KEY}",
-                    "Content-Type": "application/json",
-                    "Prefer": "return=representation",
-                },
-                json=payload,
-            )
-        return response
+        return await db.inserir(perguntas, payload)
 
     async def buscar_por_indice(self, indice: int):
-        async with httpx.AsyncClient() as client:
-            response = await client.get(
-                f"{settings.SUPABASE_URL}/rest/v1/perguntas",
-                headers={
-                    "apikey": settings.SUPABASE_SERVICE_ROLE_KEY,
-                    "Authorization": f"Bearer {settings.SUPABASE_SERVICE_ROLE_KEY}",
-                    "Accept": "application/json",
-                },
-                params={"indice": f"eq.{indice}", "select": "*"},
-            )
-        return response
+        return await self._listar(_p.indice == indice)
 
     async def listar_todas(self):
-        async with httpx.AsyncClient() as client:
-            response = await client.get(
-                f"{settings.SUPABASE_URL}/rest/v1/perguntas",
-                headers={
-                    "apikey": settings.SUPABASE_SERVICE_ROLE_KEY,
-                    "Authorization": f"Bearer {settings.SUPABASE_SERVICE_ROLE_KEY}",
-                    "Accept": "application/json",
-                },
-                params={"select": "*", "order": "indice.asc"},
-            )
-        return response
+        return await self._listar()
 
     async def buscar_por_id(self, pergunta_id: int):
-        async with httpx.AsyncClient() as client:
-            response = await client.get(
-                f"{settings.SUPABASE_URL}/rest/v1/perguntas",
-                headers={
-                    "apikey": settings.SUPABASE_SERVICE_ROLE_KEY,
-                    "Authorization": f"Bearer {settings.SUPABASE_SERVICE_ROLE_KEY}",
-                    "Accept": "application/json",
-                },
-                params={"id": f"eq.{pergunta_id}", "select": "*"},
-            )
-        return response
+        return await self._listar(_p.id == pergunta_id)
 
     async def atualizar(self, pergunta_id: int, payload: dict):
-        async with httpx.AsyncClient() as client:
-            response = await client.patch(
-                f"{settings.SUPABASE_URL}/rest/v1/perguntas",
-                headers={
-                    "apikey": settings.SUPABASE_SERVICE_ROLE_KEY,
-                    "Authorization": f"Bearer {settings.SUPABASE_SERVICE_ROLE_KEY}",
-                    "Content-Type": "application/json",
-                    "Prefer": "return=representation",
-                },
-                params={"id": f"eq.{pergunta_id}"},
-                json=payload,
-            )
-        return response
+        return await db.atualizar(perguntas, pergunta_id, payload)
 
     async def atualizar_indice(self, pergunta_id: int, novo_indice: int):
         """Atualiza apenas o índice de um registro específico."""
-        async with httpx.AsyncClient() as client:
-            response = await client.patch(
-                f"{settings.SUPABASE_URL}/rest/v1/perguntas",
-                headers={
-                    "apikey": settings.SUPABASE_SERVICE_ROLE_KEY,
-                    "Authorization": f"Bearer {settings.SUPABASE_SERVICE_ROLE_KEY}",
-                    "Content-Type": "application/json",
-                },
-                params={"id": f"eq.{pergunta_id}"},
-                json={"indice": novo_indice},
-            )
-        return response
-    
+        return await db.atualizar(perguntas, pergunta_id, {"indice": novo_indice})
+
     async def listar_ativas(self):
         """Retorna apenas as perguntas com ativa=true, ordenadas por índice."""
-        async with httpx.AsyncClient() as client:
-            response = await client.get(
-                f"{settings.SUPABASE_URL}/rest/v1/perguntas",
-                headers={
-                    "apikey": settings.SUPABASE_SERVICE_ROLE_KEY,
-                    "Authorization": f"Bearer {settings.SUPABASE_SERVICE_ROLE_KEY}",
-                    "Accept": "application/json",
-                },
-                params={
-                    "ativa": "eq.true",
-                    "select": "*",
-                    "order": "indice.asc",
-                },
-            )
-        return response
-    
+        return await self._listar(_p.ativa.is_(True))
+
     async def listar_ativas_com_indice_gte(self, indice: int):
-        """Retorna perguntas ativas com índice >= ao informado."""
-        async with httpx.AsyncClient() as client:
-            response = await client.get(
-                f"{settings.SUPABASE_URL}/rest/v1/perguntas",
-                headers={
-                    "apikey": settings.SUPABASE_SERVICE_ROLE_KEY,
-                    "Authorization": f"Bearer {settings.SUPABASE_SERVICE_ROLE_KEY}",
-                    "Accept": "application/json",
-                },
-                params={
-                    "ativa": "eq.true",
-                    "indice": f"gte.{indice}",
-                    "select": "id,indice",
-                    "order": "indice.asc",
-                },
-            )
-        return response
+        return await self._listar(_p.ativa.is_(True), _p.indice >= indice)
 
     async def deletar(self, pergunta_id: int):
-        async with httpx.AsyncClient() as client:
-            response = await client.delete(
-                f"{settings.SUPABASE_URL}/rest/v1/perguntas",
-                headers={
-                    "apikey": settings.SUPABASE_SERVICE_ROLE_KEY,
-                    "Authorization": f"Bearer {settings.SUPABASE_SERVICE_ROLE_KEY}",
-                },
-                params={"id": f"eq.{pergunta_id}"},
-            )
-        return response
+        try:
+            return await db.apagar(perguntas, pergunta_id)
+        except IntegrityError:
+            return db.resposta({"erro": "Pergunta com respostas"}, status=409)
 
     async def listar_com_indice_maior_que(self, indice: int):
         """Busca todos os registros com índice maior que o informado para reordenação."""
-        async with httpx.AsyncClient() as client:
-            response = await client.get(
-                f"{settings.SUPABASE_URL}/rest/v1/perguntas",
-                headers={
-                    "apikey": settings.SUPABASE_SERVICE_ROLE_KEY,
-                    "Authorization": f"Bearer {settings.SUPABASE_SERVICE_ROLE_KEY}",
-                    "Accept": "application/json",
-                },
-                params={
-                    "indice": f"gt.{indice}",
-                    "select": "id,indice",
-                    "order": "indice.asc",
-                },
-            )
-        return response
+        return await self._listar(_p.indice > indice)
 
 
 pergunta_repository = PerguntaRepository()

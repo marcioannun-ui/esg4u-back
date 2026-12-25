@@ -1,78 +1,47 @@
-# src/repository/respostas_repository.py
+from sqlalchemy import select
+from sqlalchemy.dialects.mysql import insert
+from sqlalchemy.exc import IntegrityError
 
-import httpx
-from src.core.config import settings
+from src.db import database as db
+from src.db.models import respostas_perguntas
+
+_r = respostas_perguntas.c
 
 
 class RespostaRepository:
+
     async def upsert_lote(self, registros: list):
         """
-        Insere ou atualiza múltiplas respostas via upsert, usando a UNIQUE
+        Insere ou atualiza múltiplas respostas, usando a UNIQUE
         (respondido_por, id_pergunta) como chave de conflito.
         """
-        async with httpx.AsyncClient() as client:
-            response = await client.post(
-                f"{settings.SUPABASE_URL}/rest/v1/respostas_perguntas",
-                headers={
-                    "apikey": settings.SUPABASE_SERVICE_ROLE_KEY,
-                    "Authorization": f"Bearer {settings.SUPABASE_SERVICE_ROLE_KEY}",
-                    "Content-Type": "application/json",
-                    "Prefer": "resolution=merge-duplicates,return=representation",
-                },
-                params={
-                    "on_conflict": "respondido_por,id_pergunta",
-                },
-                json=registros,
-            )
-        return response
+        def _f(c):
+            for registro in registros:
+                comando = insert(respostas_perguntas).values(**registro)
+                c.execute(comando.on_duplicate_key_update(pontuacao=registro["pontuacao"]))
+            return db.resposta([])
+
+        try:
+            return await db.executar(_f)
+        except IntegrityError:
+            return db.resposta({"erro": "Pergunta inexistente"}, status=409)
 
     async def listar_por_usuario(self, usuario_id: str):
-        async with httpx.AsyncClient() as client:
-            response = await client.get(
-                f"{settings.SUPABASE_URL}/rest/v1/respostas_perguntas",
-                headers={
-                    "apikey": settings.SUPABASE_SERVICE_ROLE_KEY,
-                    "Authorization": f"Bearer {settings.SUPABASE_SERVICE_ROLE_KEY}",
-                    "Accept": "application/json",
-                },
-                params={
-                    "respondido_por": f"eq.{usuario_id}",
-                    "select": "id,id_pergunta,pontuacao",
-                },
-            )
-        return response
+        return await db.buscar(
+            select(_r.id, _r.id_pergunta, _r.pontuacao).where(_r.respondido_por == usuario_id)
+        )
 
     async def listar_por_usuario_e_pergunta(self, usuario_id: str, id_pergunta: int):
-        async with httpx.AsyncClient() as client:
-            response = await client.get(
-                f"{settings.SUPABASE_URL}/rest/v1/respostas_perguntas",
-                headers={
-                    "apikey": settings.SUPABASE_SERVICE_ROLE_KEY,
-                    "Authorization": f"Bearer {settings.SUPABASE_SERVICE_ROLE_KEY}",
-                    "Accept": "application/json",
-                },
-                params={
-                    "respondido_por": f"eq.{usuario_id}",
-                    "id_pergunta": f"eq.{id_pergunta}",
-                    "select": "id,pontuacao",
-                },
-            )
-        return response
+        return await db.buscar(
+            select(_r.id, _r.pontuacao)
+            .where(_r.respondido_por == usuario_id, _r.id_pergunta == id_pergunta)
+        )
 
     async def buscar_por_id(self, resposta_id: int):
-        async with httpx.AsyncClient() as client:
-            response = await client.get(
-                f"{settings.SUPABASE_URL}/rest/v1/respostas_perguntas",
-                headers={
-                    "apikey": settings.SUPABASE_SERVICE_ROLE_KEY,
-                    "Authorization": f"Bearer {settings.SUPABASE_SERVICE_ROLE_KEY}",
-                    "Accept": "application/json",
-                },
-                params={
-                    "id": f"eq.{resposta_id}",
-                    "select": "id,id_pergunta,pontuacao,respondido_por",
-                },
-            )
-        return response
+        return await db.buscar(
+            select(_r.id, _r.id_pergunta, _r.pontuacao, _r.respondido_por)
+            .where(_r.id == resposta_id)
+        )
+
 
 resposta_repository = RespostaRepository()

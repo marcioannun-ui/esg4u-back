@@ -126,6 +126,8 @@ class DiagnosticoService:
 
         # Deleta o registro
         response = await pergunta_repository.deletar(pergunta_id)
+        if response.status_code == 409:
+            return {"status": 409, "erro": "Pergunta já respondida: inative em vez de excluir"}
         if response.status_code not in (200, 204):
             response.raise_for_status()
 
@@ -202,8 +204,6 @@ class DiagnosticoService:
         response = await resposta_repository.upsert_lote(respostas)
 
         if response.status_code == 409:
-            # logar o erro do Supabase
-            print("DEBUG 409 Supabase:", response.text)
             return {
                 "status": 409,
                 "erro": (

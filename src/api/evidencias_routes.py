@@ -45,7 +45,6 @@ async def adicionar_evidencia(
     result = await evidencias_service.adicionar_evidencia(
         id_resposta=int(id_resposta),
         file_bytes=file_bytes,
-        file_name=evidencia.filename,
         content_type=evidencia.content_type,
         usuario_id=current_user["id"],
         email=current_user["email"],

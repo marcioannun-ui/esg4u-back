@@ -112,6 +112,9 @@ async def deletar_pergunta(
 ):
     result = await diagnostico_service.deletar_pergunta(pergunta_id)
 
+    if result["status"] == 409:
+        raise HTTPException(status_code=409, detail=result["erro"])
+
     if result["status"] == 404:
         raise HTTPException(status_code=404, detail=result["erro"])
 

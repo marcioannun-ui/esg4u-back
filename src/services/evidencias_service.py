@@ -2,9 +2,7 @@ from src.repository.evidencias_repository import evidencias_repository
 from src.repository.respostas_repository import resposta_repository
 from src.repository.pergunta_repository import pergunta_repository
 from src.repository.user_repository import user_repository
-from src.core.config import settings
-import httpx
-from src.core.uploads import nome_seguro
+from src.core import storage
 from src.services.score_service import recalcular_score
 
 
@@ -110,7 +108,6 @@ class EvidenciasService:
         self,
         id_resposta: int,
         file_bytes: bytes,
-        file_name: str,
         content_type: str,
         usuario_id: str,
         email: str,
@@ -126,27 +123,8 @@ class EvidenciasService:
         pontuacao_resposta = resposta["pontuacao"]
         pontuacao_evidencia = round(pontuacao_resposta * 1.5, 2)
 
-        # 2. Faz upload da imagem para o bucket "evidencias" no Supabase Storage
-        storage_path = f"{usuario_id}/{id_resposta}_{nome_seguro(file_name)}"
-        async with httpx.AsyncClient() as client:
-            upload_res = await client.post(
-                f"{settings.SUPABASE_URL}/storage/v1/object/evidencias/{storage_path}",
-                headers={
-                    "apikey": settings.SUPABASE_SERVICE_ROLE_KEY,
-                    "Authorization": f"Bearer {settings.SUPABASE_SERVICE_ROLE_KEY}",
-                    "Content-Type": content_type,
-                    "x-upsert": "true",
-                },
-                content=file_bytes,
-            )
-
-        if upload_res.status_code not in (200, 201):
-            return {"status": 500, "erro": "Erro ao fazer upload da imagem"}
-
-        # 3. Monta a URL pública
-        url_evidencia = (
-            f"{settings.SUPABASE_URL}/storage/v1/object/public/evidencias/{storage_path}"
-        )
+        # 2. Grava a imagem
+        url_evidencia = storage.salvar("evidencias", file_bytes, content_type)
 
         # 4. Salva o registro de evidência
         payload_evid = {
